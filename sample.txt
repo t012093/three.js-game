@@ -1,0 +1,291 @@
+要件定義
+
+1. ゲーム概要
+
+タイトル（仮）：ORBIT RUNNER
+ジャンル：3Dアクション（回収 + 回避）
+目的：制限時間内に「オーブ」をできるだけ回収し、スコアを稼ぐ。
+負け条件：HPが0になる。
+勝利条件：時間切れまで生存（その時点のスコアで結果表示）。
+
+ルール
+	•	プレイヤーは小さなアリーナ（円形）内を移動
+	•	オーブ（スコアアイテム）が定期出現
+	•	ドローン（敵）が巡回し、近づくと追跡して接触ダメージ
+	•	一定スコアごとに難易度が上がる（敵増加 or 速度UP）
+	•	オーブを連続取得するとコンボ倍率が伸びる（コンボタイムは数秒）
+	•	回復アイテムは稀に出る（HP回復）
+
+2. 対象プラットフォーム
+	•	Web（PCブラウザ）
+	•	対応：Chrome / Edge / Safari 最新想定
+	•	入力：キーボード + マウス（ゲームパッドは将来拡張）
+
+3. 操作
+	•	移動：WASD
+	•	ダッシュ：Shift（スタミナ制なし、クールダウンのみ）
+	•	カメラ：マウスで視点回転（右ドラッグ） or 自動追従（簡易）
+	•	ポーズ：Esc
+	•	リスタート：R（結果画面でも可）
+
+4. 画面
+	•	Title
+	•	Play（HUD: HP / スコア / コンボ / 残り時間）
+	•	Pause
+	•	Result（スコア、ハイスコア、リトライ/タイトルへ）
+
+5. 非機能要件
+	•	60fps目標（最低30fps維持）
+	•	初回ロード5秒以内目標（軽量アセット中心）
+	•	オフラインでも動く（CDN依存は最小）
+	•	セーブ：ハイスコアを localStorage に保存
+
+6. 受け入れ基準（Doneの定義）
+	•	Title→Play→Result まで一通り遊べる
+	•	スコア加算、HP減少、時間経過が正しく動く
+	•	敵AI（巡回→追跡）が動作し、接触でダメージ
+	•	オーブ取得、コンボ倍率、難易度上昇が動作
+	•	例外で止まらない（リスタートで復帰可能）
+	•	ビルドして静的ホスティングで動く（Vercel/Netlify相当）
+
+⸻
+
+詳細設計
+
+1. 技術スタック
+	•	Three.js（描画）
+	•	TypeScript
+	•	Vite（開発サーバ + ビルド）
+	•	UI：素のHTML/CSS（HUDはDOMで軽く）
+	•	物理：
+	•	MVPは 自前の軽量判定（円形/カプセル/球 + 簡易AABB）
+	•	将来拡張で @dimforge/rapier3d-compat を差し替え可能な設計にする
+
+2. アーキテクチャ方針
+
+“ECS-lite + State Machine”
+	•	Entity（ID）に Component を付ける
+	•	System が Component を持つ Entity を走査して更新
+	•	画面遷移は GameState（Title/Play/Pause/Result）で管理
+
+狙い：Three.jsの Scene（見た目）と、ゲームロジック（ルール）を分離して破綻しにくくする。
+
+
+src/
+  main.ts
+  game/
+    Game.ts                // ループ、状態管理、DI
+    states/
+      TitleState.ts
+      PlayState.ts
+      PauseState.ts
+      ResultState.ts
+    ecs/
+      World.ts             // Entity管理、Component格納
+      components.ts
+      systems/
+        InputSystem.ts
+        MovementSystem.ts
+        CameraSystem.ts
+        SpawnSystem.ts
+        AISystem.ts
+        CollisionSystem.ts
+        DamageSystem.ts
+        ScoreSystem.ts
+        LifetimeSystem.ts
+        RenderSyncSystem.ts
+  engine/
+    ThreeContext.ts        // renderer/scene/camera/light
+    AssetManager.ts        // glTF/texture/audioの読み込み
+    Time.ts                // delta, fixed step補助
+  ui/
+    HUD.ts                 // DOM更新
+    Screens.ts             // Title/Result等のDOM
+  data/
+    balance.json           // 調整値
+    waves.json             // 難易度曲線
+  util/
+    math.ts
+    events.ts              // EventBus
+
+    4. データ定義（JSON駆動）
+
+balance.json（例）
+	•	プレイヤー速度、敵速度、出現頻度、コンボ猶予などの“調整つまみ”を外出し。
+
+例（イメージ）：
+	•	player.moveSpeed
+	•	player.dashSpeed
+	•	player.hpMax
+	•	orb.score
+	•	combo.windowSec
+	•	enemy.baseSpeed
+	•	spawn.orbEverySec
+	•	spawn.enemyEverySec
+
+waves.json（例）
+	•	スコア/経過時間に応じた難易度テーブル
+	•	「敵数上限」「敵速度倍率」「オーブ出現間隔倍率」など
+
+5. ECS-lite設計
+
+Entity
+	•	EntityId: number
+	•	World.createEntity() で発行
+	•	Component は Map で保持（Map<EntityId, Component>）
+
+主要Component（MVP）
+	•	Transform: position(vec3), rotation(yaw), scale
+	•	Velocity: vel(vec3)
+	•	PlayerTag / EnemyTag / OrbTag / HealTag
+	•	Health: hp, maxHp, invulnTimer
+	•	Collider: type(“sphere”), radius, group, mask
+	•	AIChaser: state(“patrol”|“chase”), targetId, patrolCenter, patrolRadius
+	•	ScoreValue: value
+	•	ComboPickup: extends combo
+	•	Lifetime: ttlSec
+	•	RenderObject: object3DId（Three.js側参照キー）
+	•	Dash: cooldownSec, timer
+
+イベント（EventBus）
+
+ゲーム内で“通知”を飛ばす（System間の密結合を避ける）
+	•	ORB_COLLECTED {entityId, value}
+	•	PLAYER_DAMAGED {amount}
+	•	PLAYER_DEAD {}
+	•	TIME_UP {}
+	•	SCORE_CHANGED {score, combo}
+	•	SPAWNED {type, entityId}
+
+6. System詳細
+
+6.1 InputSystem
+	•	ブラウザイベントを収集し、InputState（現在押下/トグル）を保持
+	•	PlayStateのみ有効
+
+出力：
+	•	プレイヤーの Velocity / Dash に反映するための意図（move vector, dash pressed）
+
+6.2 MovementSystem
+	•	Transform + Velocity を更新
+	•	アリーナ外に出ないように制限（円形境界：中心から半径R以内にクランプ）
+
+6.3 CameraSystem
+	•	方式A（簡単）：プレイヤー追従のスプリングカメラ（遅延追従）
+	•	cameraTarget = playerPos + offset をLerp
+
+6.4 SpawnSystem
+	•	経過時間/スコアから waves を参照して現在難易度を算出
+	•	一定間隔でオーブ生成
+	•	敵は上限数を見て補充生成
+
+6.5 AISystem
+	•	敵の状態遷移
+	•	patrol: 円周上をゆっくり旋回
+	•	chase: プレイヤーが一定距離内なら追跡
+	•	追跡は “目的地ベクトルに向けて速度設定” の簡易でOK
+
+6.6 CollisionSystem（軽量）
+	•	まずは球同士判定（距離 < r1+r2）
+	•	判定対象：
+	•	Player vs Orb（取得）
+	•	Player vs Heal（回復）
+	•	Player vs Enemy（ダメージ）
+
+6.7 DamageSystem
+	•	Enemy接触で Health.hp -= dmg
+	•	無敵時間（invuln）中は無視
+	•	hp<=0で PLAYER_DEAD
+
+6.8 ScoreSystem
+	•	ORB取得イベントでスコア更新
+	•	コンボ管理
+	•	取得するたびに comboTimer = windowSec
+	•	window内に再取得で combo++
+	•	タイムアウトで combo=1 に戻る
+	•	加点：baseScore * combo
+
+6.9 LifetimeSystem
+	•	ttlが切れたEntity（オーブ等）を削除
+
+6.10 RenderSyncSystem
+	•	Transform → Three.js Object3D.position/rotation に同期
+	•	破棄されたEntityのメッシュを scene から削除
+
+7. Three.js（描画）設計
+
+ThreeContext.ts
+	•	renderer（antialias）
+	•	scene
+	•	camera
+	•	light（環境光 + 方向光）
+	•	postprocessingはMVPでは無し（軽いGlowは後回し）
+
+表現（軽量で映える）
+	•	プレイヤー：トーラス or 球 + emissive
+	•	敵：小型ドローン（Box/Octahedron）+ 赤発光
+	•	オーブ：発光球（揺らぎアニメ）
+	•	床：円形メッシュ（Grid風テクスチャなしでシェーダっぽく見せてもOK）
+	•	影はMVPは無し（負荷対策）。欲しければ床だけ受ける。
+
+8. UI（DOM）
+	•	HUDは毎フレーム全部再描画しない
+	•	値が変わったら更新（ScoreChanged, HpChanged, TimerTick）
+	•	画面（Title/Result）はDOMの表示切替
+
+9. ループ設計（固定更新 + 描画）
+	•	requestAnimationFrame(loop)
+	•	delta を計算
+	•	**fixed step（例：1/60）**で System を回す（物理や判定が安定）
+	•	RenderSyncSystem と renderer.render() は毎フレーム
+
+疑似フロー：
+	1.	accumulate += delta
+	2.	while(accumulate >= fixedDt) updateSystems(fixedDt)
+	3.	render()
+
+10. セーブ
+	•	localStorage["orbitRunner.highScore"] = number
+	•	ResultStateで更新
+
+11. エラーハンドリング/デバッグ
+	•	?debug=1 で当たり判定球のワイヤー表示
+	•	FPS表示（簡易）
+	•	例外は画面に通知して Titleへ戻れるようにする（クラッシュ回避）
+
+⸻
+
+画面遷移（State Machine）
+	•	TitleState
+	•	StartでPlayStateへ
+	•	PlayState
+	•	EscでPauseState
+	•	HP0 or 時間切れでResultState
+	•	PauseState
+	•	ResumeでPlayへ
+	•	ResultState
+	•	RetryでPlayへ / Titleへ
+
+⸻
+
+Entity生成仕様（Factory）
+	•	createPlayer()
+	•	createEnemy(spawnPos)
+	•	createOrb(spawnPos)
+	•	createHeal(spawnPos)
+
+Factoryで
+	•	WorldにComponent登録
+	•	RenderObject生成してsceneへ追加
+を一箇所にまとめる（散らばると破綻しがち）
+
+⸻
+
+実装順（最短で完成するロードマップ）
+	1.	Vite+Three.js+TSで空のシーン（床 + プレイヤー球）表示
+	2.	入力で移動 + アリーナ外クランプ
+	3.	オーブスポーン + 取得判定 + スコア
+	4.	敵スポーン + 巡回AI + 接触ダメージ + HP
+	5.	Title/Result/Retry と localStorage ハイスコア
+	6.	コンボ + 難易度曲線 + 回復アイテム
+	7.	演出（ヒット時フラッシュ、取得時パーティクル簡易）・効果音
